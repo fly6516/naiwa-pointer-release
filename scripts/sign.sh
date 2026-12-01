@@ -66,7 +66,7 @@ unset APPLE_CERTIFICATE_P12_BASE64 APPLE_API_PRIVATE_KEY
 
 echo '==> Creating temporary signing keychain'
 security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-security set-keychain-settings -lut 3600 "$KEYCHAIN"
+security set-keychain-settings -lut 10800 "$KEYCHAIN"
 security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
 echo '==> Registering temporary keychain search path'
 python3 "$TOOLS_DIR/keychain.py" register --keychain "$KEYCHAIN" --state "$SIGN_TEMP/search-list.json"
@@ -95,23 +95,14 @@ echo "$SIGNATURE" | grep -E 'flags=.*runtime'
 
 notarize() {
   local artifact="$1" receipt="$2"
-  local result=0
-  xcrun notarytool submit "$artifact" \
+  python3 "$TOOLS_DIR/notarize.py" --artifact "$artifact" --receipt "$receipt" \
     --key "$KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" \
-    --wait --timeout 20m --output-format json > "$receipt" || result=$?
-  python3 - "$receipt" "$result" <<'PY'
-import json
-import sys
-with open(sys.argv[1]) as stream:
-    receipt = json.load(stream)
-print('Notarization:', receipt.get('id'), receipt.get('status'))
-if sys.argv[2] != '0' or receipt.get('status') != 'Accepted':
-    raise SystemExit('Notarization failed or timed out; inspect the submission in Apple Developer services before retrying')
-PY
+    --timeout "${NOTARY_TIMEOUT_SECONDS:-3600}" --poll-interval "${NOTARY_POLL_SECONDS:-60}"
 }
 
+NOTARY_DIR="$RUNNER_TEMP/notarization"
 ditto -c -k --keepParent "$APP_PATH" "$SIGN_TEMP/app.zip"
-notarize "$SIGN_TEMP/app.zip" "$SIGN_TEMP/app-notary.json"
+notarize "$SIGN_TEMP/app.zip" "$NOTARY_DIR/app-notary.json"
 xcrun stapler staple "$APP_PATH"
 xcrun stapler validate "$APP_PATH"
 spctl --assess --type execute --verbose=2 "$APP_PATH"
@@ -126,7 +117,7 @@ hdiutil create -volname 'Naiwa Pointer' -srcfolder "$STAGING" \
   -format UDZO -fs HFS+ -ov "$DMG"
 codesign --force --timestamp --keychain "$KEYCHAIN" --sign "$APPLE_SIGNING_IDENTITY" "$DMG"
 codesign --verify --strict --verbose=2 "$DMG"
-notarize "$DMG" "$SIGN_TEMP/dmg-notary.json"
+notarize "$DMG" "$NOTARY_DIR/dmg-notary.json"
 xcrun stapler staple "$DMG"
 xcrun stapler validate "$DMG"
 spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
@@ -141,7 +132,7 @@ spctl --assess --type execute --verbose=2 "$MOUNT_POINT/NaiwaPointer.app"
 hdiutil detach "$MOUNT_POINT" -quiet
 MOUNT_POINT=""
 
-python3 - "$DMG" "$SIGN_TEMP/app-notary.json" "$SIGN_TEMP/dmg-notary.json" <<'PY'
+python3 - "$DMG" "$NOTARY_DIR/app-notary.json" "$NOTARY_DIR/dmg-notary.json" <<'PY'
 import hashlib
 import json
 import os

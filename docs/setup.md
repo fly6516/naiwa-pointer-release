@@ -68,6 +68,18 @@ runner 镜像会更新；若固定的 Xcode 被移除，应先审查并更新工
 | 证书没有匹配的私钥 | 从钥匙串“我的证书”导出包含私钥的 `.p12`，更新 Base64 和导出密码 |
 | 签名身份无效 | 证书有效期、撤销状态和 Developer ID 中间证书链 |
 | 公证失败 | API Key 类型、Key ID、Issuer ID，以及日志中的 submission ID |
+| 公证等待超时 | 查询已有 submission ID；超时仅结束本地等待，不代表 Apple 拒绝 |
 | 发布失败 | Actions 写权限、同名草稿和版本标签规则 |
 
 原始 Apple 诊断可使用同一凭证和 submission ID 调用 `xcrun notarytool log` 获取。不要将私钥或包含凭证的完整环境转储附在 Issue 中。
+
+工作流提交后每分钟查询一次状态，App、DMG 各最多等待 60 分钟。运行 Summary 和 `notarization-<run_id>-<attempt>` artifact 保留提交 ID、最新状态及已生成的拒绝日志。
+
+使用本机 `.p8` 查询状态：
+
+```bash
+xcrun notarytool info <submission-id> \
+  --key /path/to/AuthKey.p8 --key-id <key-id> --issuer <issuer-id>
+```
+
+只有 App 和 DMG 均返回 `Accepted`、票据与 Gatekeeper 验证通过，才会发布 Release。失败运行不会保留签名中间包，不能仅凭旧提交 ID 恢复发布。需要重试时，从 `main` 发起新的工作流；对旧运行点击 Re-run 会继续使用旧版脚本。

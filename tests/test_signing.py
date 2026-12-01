@@ -57,10 +57,26 @@ elif tool == 'codesign':
         print('CodeDirectory v=20500 flags=0x10000(runtime)')
 elif tool == 'xcrun':
     if args[:2] == ['notarytool', 'submit']:
+        if os.environ.get('MOCK_NOTARY_EMPTY'):
+            print('Apple request failed', file=sys.stderr)
+            raise SystemExit(1)
         artifact = args[2]
         invalid = os.environ.get('MOCK_NOTARY_FAILURE', '')
         status = 'Invalid' if invalid == 'app' or (invalid == 'dmg' and artifact.endswith('.dmg')) else 'Accepted'
+        Path(os.environ['NOTARY_STATE']).write_text(status)
+        if os.environ.get('MOCK_NOTARY_TIMEOUT') and '--wait' in args:
+            print(json.dumps({'id': 'test-submission', 'message': 'Timeout of 1200 second(s) was reached before processing completed.'}), file=sys.stderr)
+            raise SystemExit(124)
         print(json.dumps({'id': 'test-submission', 'status': status}))
+    elif args[:2] == ['notarytool', 'info']:
+        status = 'In Progress' if os.environ.get('MOCK_NOTARY_TIMEOUT') else Path(os.environ['NOTARY_STATE']).read_text()
+        progress = Path(os.environ['NOTARY_STATE'] + '.polled')
+        if os.environ.get('MOCK_NOTARY_PENDING_ONCE') and not progress.exists():
+            status = 'In Progress'
+            progress.touch()
+        print(json.dumps({'id': 'test-submission', 'status': status}))
+    elif args[:2] == ['notarytool', 'log']:
+        print(json.dumps({'status': 'Invalid', 'issues': [{'message': 'Fixture rejection'}]}))
 elif tool == 'ditto':
     src, dest = Path(args[-2]), Path(args[-1])
     if '-c' in args:
@@ -105,11 +121,18 @@ class SigningTests(unittest.TestCase):
             APPLE_API_KEY_ID='1234567890', APPLE_API_ISSUER_ID='11111111-2222-3333-4444-555555555555',
             CALL_LOG=str(self.root / 'calls'), STAGING_RECORD=str(self.root / 'staging'),
             KEYCHAIN_REGISTRATION=str(self.root / 'keychain-registration'),
+            NOTARY_STATE=str(self.root / 'notary-state'),
         )
 
     def run_signer(self):
         result = subprocess.run(['bash', str(ROOT / 'scripts/sign.sh')], env=self.env, capture_output=True, text=True)
-        self.assertEqual(list((self.root / 'runner').iterdir()), [], 'Temporary credentials survived cleanup')
+        remaining = list((self.root / 'runner').iterdir())
+        self.assertTrue(all(path.name == 'notarization' for path in remaining),
+                        'Temporary credentials survived cleanup')
+        for directory in remaining:
+            for receipt in directory.iterdir():
+                self.assertEqual(receipt.suffix, '.json')
+                self.assertNotIn(self.env['APPLE_API_PRIVATE_KEY'], receipt.read_text())
         self.assertNotIn(self.env['APPLE_CERTIFICATE_PASSWORD'], result.stdout + result.stderr)
         self.assertNotIn(self.env['APPLE_API_PRIVATE_KEY'], result.stdout + result.stderr)
         registration = self.root / 'keychain-registration'
@@ -121,7 +144,7 @@ class SigningTests(unittest.TestCase):
         result = self.run_signer()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = (self.root / 'calls').read_text()
-        self.assertEqual(calls.count('xcrun notarytool'), 2)
+        self.assertGreaterEqual(calls.count('xcrun notarytool'), 2)
         self.assertIn('hdiutil attach', calls)
         self.assertIn('hdiutil detach', calls)
         output = self.root / 'out'
@@ -180,7 +203,42 @@ class SigningTests(unittest.TestCase):
         self.env['MOCK_NOTARY_FAILURE'] = 'app'
         self.assertNotEqual(self.run_signer().returncode, 0)
         self.assertNotIn('hdiutil create', (self.root / 'calls').read_text())
+        receipt = json.loads((self.root / 'runner/notarization/app-notary.json').read_text())
+        self.assertEqual(receipt['status'], 'Invalid')
+        self.assertEqual(receipt['id'], 'test-submission')
+        diagnostic = json.loads((self.root / 'runner/notarization/app-notary-log.json').read_text())
+        self.assertEqual(diagnostic['issues'][0]['message'], 'Fixture rejection')
         self.assertFalse((self.root / 'out').exists())
+
+    def test_notary_timeout_preserves_submission_id_without_json_traceback(self):
+        self.env.update(MOCK_NOTARY_TIMEOUT='1', NOTARY_TIMEOUT_SECONDS='0.05', NOTARY_POLL_SECONDS='0.01')
+        result = self.run_signer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('test-submission', result.stdout + result.stderr)
+        self.assertIn('In Progress', result.stdout + result.stderr)
+        self.assertNotIn('JSONDecodeError', result.stdout + result.stderr)
+        self.assertNotIn('Traceback', result.stdout + result.stderr)
+        self.assertNotIn('hdiutil create', (self.root / 'calls').read_text())
+        receipt = json.loads((self.root / 'runner/notarization/app-notary.json').read_text())
+        self.assertEqual(receipt['status'], 'In Progress')
+        self.assertEqual(receipt['id'], 'test-submission')
+
+    def test_notary_polling_continues_to_acceptance(self):
+        self.env.update(MOCK_NOTARY_PENDING_ONCE='1', NOTARY_POLL_SECONDS='0.01')
+        result = self.run_signer()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('In Progress', result.stdout)
+        self.assertIn('Accepted', result.stdout)
+        receipt = json.loads((self.root / 'runner/notarization/dmg-notary.json').read_text())
+        self.assertEqual(receipt['status'], 'Accepted')
+
+    def test_notary_empty_output_reports_error_without_traceback(self):
+        self.env['MOCK_NOTARY_EMPTY'] = '1'
+        result = self.run_signer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('returned no valid JSON', result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
+        self.assertNotIn('hdiutil create', (self.root / 'calls').read_text())
 
     def test_rejected_dmg_never_writes_release_manifest(self):
         self.env['MOCK_NOTARY_FAILURE'] = 'dmg'
