@@ -34,7 +34,7 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   {
     echo '## 待批准的构建'
     echo "- 源码： https://github.com/cfngc4594/naiwa-pointer/commit/$SOURCE_SHA"
-    echo "- 版本： $RELEASE_VERSION；build： $BUILD_NUMBER；架构：arm64"
+    echo "- 版本： ${RELEASE_VERSION}；build： ${BUILD_NUMBER}；架构：arm64"
     echo "- 未签名压缩包 SHA-256： $(shasum -a 256 "$OUTPUT_DIR/unsigned.zip" | awk '{print $1}')"
     echo '- 正式发布前，请核对该提交与本次构建结果，再批准 macos-signing 环境。'
   } >> "$GITHUB_STEP_SUMMARY"
