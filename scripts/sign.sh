@@ -39,6 +39,9 @@ cleanup() {
   if [[ -n "$MOUNT_POINT" ]]; then
     hdiutil detach "$MOUNT_POINT" -quiet || true
   fi
+  if [[ -f "$SIGN_TEMP/search-list.json" ]]; then
+    python3 "$TOOLS_DIR/keychain.py" restore --state "$SIGN_TEMP/search-list.json" >/dev/null 2>&1 || true
+  fi
   security delete-keychain "$KEYCHAIN" >/dev/null 2>&1 || true
   rm -rf "$SIGN_TEMP"
   exit "$result"
@@ -61,17 +64,27 @@ Path(sys.argv[2]).write_text(key)
 PY
 unset APPLE_CERTIFICATE_P12_BASE64 APPLE_API_PRIVATE_KEY
 
+echo '==> Creating temporary signing keychain'
 security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
 security set-keychain-settings -lut 3600 "$KEYCHAIN"
 security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+echo '==> Registering temporary keychain search path'
+python3 "$TOOLS_DIR/keychain.py" register --keychain "$KEYCHAIN" --state "$SIGN_TEMP/search-list.json"
+echo '==> Importing Apple Developer ID G2 intermediate certificate'
+security import "$TOOLS_DIR/../certificates/developer-id-g2.pem" -k "$KEYCHAIN" >/dev/null
+echo '==> Importing signing certificate and private key'
 security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" \
   -k "$KEYCHAIN" -T /usr/bin/codesign >/dev/null
 unset APPLE_CERTIFICATE_PASSWORD
 rm -f "$CERT_PATH"
+echo '==> Validating imported signing identity'
+python3 "$TOOLS_DIR/keychain.py" check --keychain "$KEYCHAIN" --identity "$APPLE_SIGNING_IDENTITY"
+echo '==> Configuring private key access for codesign'
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s \
   -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
 
 # A single executable app: do not recursively sign unexpected bundled code.
+echo '==> Signing application'
 codesign --force --timestamp --options runtime --keychain "$KEYCHAIN" \
   --sign "$APPLE_SIGNING_IDENTITY" "$APP_PATH"
 codesign --verify --strict --verbose=2 "$APP_PATH"

@@ -22,6 +22,8 @@ security find-identity -v -p codesigning
 
 找到 `Developer ID Application` 对应的指纹，填写到 `APPLE_SIGNING_IDENTITY`。在 Apple Developer 的 **Membership details** 中查看 10 位 Team ID，填写到 `APPLE_TEAM_ID`。
 
+签名脚本会将临时钥匙串加入搜索列表，并导入仓库附带的 Apple Developer ID G2 中间证书，结束时恢复搜索列表。此文件是[Apple PKI](https://www.apple.com/certificateauthority/) 发布的公开证书，不包含私钥；其 DER SHA-256 为 `f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a`。
+
 ## 公证 API Key
 
 进入 App Store Connect 的 **Users and Access → Integrations → App Store Connect API → Team Keys**。创建供公证使用的团队 Key，选择满足公证要求的最低角色，通常为 Developer。首次使用可能需账号持有人申请 API 访问权限。[Apple API Key 说明](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api/)
@@ -62,6 +64,9 @@ runner 镜像会更新；若固定的 Xcode 被移除，应先审查并更新工
 | 版本检查失败 | 上游版本格式、本仓库同名 Release、草稿或标签 |
 | 等待审批 | `macos-signing` 的审批人、分支规则与运行页面 |
 | 导入证书失败 | `.p12` 是否包含私钥、Base64 是否完整、导出密码是否正确 |
+| P12 中找不到配置的证书 | 导出的证书是否与 `APPLE_SIGNING_IDENTITY` 对应 |
+| 证书没有匹配的私钥 | 从钥匙串“我的证书”导出包含私钥的 `.p12`，更新 Base64 和导出密码 |
+| 签名身份无效 | 证书有效期、撤销状态和 Developer ID 中间证书链 |
 | 公证失败 | API Key 类型、Key ID、Issuer ID，以及日志中的 submission ID |
 | 发布失败 | Actions 写权限、同名草稿和版本标签规则 |
 

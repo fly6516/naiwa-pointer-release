@@ -4,6 +4,8 @@ import base64
 import json
 import os
 from pathlib import Path
+import hashlib
+import ssl
 import subprocess
 import tempfile
 import textwrap
@@ -27,7 +29,28 @@ if tool == 'security':
         Path(args[-1]).touch()
     elif args[0] == 'delete-keychain':
         Path(args[-1]).unlink(missing_ok=True)
+    elif args[0] == 'list-keychains':
+        if '-s' in args:
+            Path(os.environ['KEYCHAIN_REGISTRATION']).write_text(json.dumps(args[args.index('-s') + 1:]))
+        else:
+            print('"/tmp/fixture login.keychain-db"')
+    elif args[0] == 'find-certificate':
+        if os.environ.get('MOCK_IDENTITY_MODE') != 'missing-certificate':
+            print('SHA-1 hash: ' + 'A' * 40)
+    elif args[0] == 'find-identity':
+        mode = os.environ.get('MOCK_IDENTITY_MODE', 'valid')
+        if mode not in ('missing-certificate', 'missing-key') and ('-v' not in args or mode != 'untrusted'):
+            print('1) ' + 'A' * 40 + ' "Developer ID Application: Test (ABCDEFGHIJ)"')
+    elif args[0] == 'set-key-partition-list' and os.environ.get('MOCK_FAIL_KEY_ACCESS'):
+        print('error: The specified item could not be found in the keychain.', file=sys.stderr)
+        raise SystemExit(1)
 elif tool == 'codesign':
+    if '--sign' in args and os.environ.get('MOCK_REQUIRE_SEARCH_LIST'):
+        state = Path(os.environ['KEYCHAIN_REGISTRATION'])
+        registered = json.loads(state.read_text()) if state.exists() else []
+        if args[args.index('--keychain') + 1] not in registered:
+            print('error: The specified item could not be found in the keychain.', file=sys.stderr)
+            raise SystemExit(1)
     if '--display' in args:
         print('TeamIdentifier=' + os.environ.get('MOCK_TEAM', 'ABCDEFGHIJ'))
         print('Authority=Developer ID Application: Test (ABCDEFGHIJ)')
@@ -81,6 +104,7 @@ class SigningTests(unittest.TestCase):
             APPLE_TEAM_ID='ABCDEFGHIJ', APPLE_SIGNING_IDENTITY='a' * 40,
             APPLE_API_KEY_ID='1234567890', APPLE_API_ISSUER_ID='11111111-2222-3333-4444-555555555555',
             CALL_LOG=str(self.root / 'calls'), STAGING_RECORD=str(self.root / 'staging'),
+            KEYCHAIN_REGISTRATION=str(self.root / 'keychain-registration'),
         )
 
     def run_signer(self):
@@ -88,6 +112,9 @@ class SigningTests(unittest.TestCase):
         self.assertEqual(list((self.root / 'runner').iterdir()), [], 'Temporary credentials survived cleanup')
         self.assertNotIn(self.env['APPLE_CERTIFICATE_PASSWORD'], result.stdout + result.stderr)
         self.assertNotIn(self.env['APPLE_API_PRIVATE_KEY'], result.stdout + result.stderr)
+        registration = self.root / 'keychain-registration'
+        if registration.exists():
+            self.assertEqual(json.loads(registration.read_text()), ['/tmp/fixture login.keychain-db'])
         return result
 
     def test_success_notarizes_app_and_dmg_and_cleans_keys(self):
@@ -101,6 +128,47 @@ class SigningTests(unittest.TestCase):
         self.assertEqual({p.name for p in output.iterdir()},
                          {'NaiwaPointer-1.0.0-arm64.dmg', 'release.json', 'SHA256SUMS.txt'})
         self.assertEqual(json.loads((output / 'release.json').read_text())['team_id'], 'ABCDEFGHIJ')
+
+    def test_signing_registers_keychain_and_restores_search_list(self):
+        self.env['MOCK_REQUIRE_SEARCH_LIST'] = '1'
+        result = self.run_signer()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads((self.root / 'keychain-registration').read_text()),
+                         ['/tmp/fixture login.keychain-db'])
+
+    def test_wrong_p12_certificate_is_reported_before_signing(self):
+        self.env['MOCK_IDENTITY_MODE'] = 'missing-certificate'
+        result = self.run_signer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('P12 does not contain APPLE_SIGNING_IDENTITY', result.stderr)
+        self.assertNotIn('codesign', (self.root / 'calls').read_text())
+
+    def test_p12_without_private_key_is_reported_before_signing(self):
+        self.env['MOCK_IDENTITY_MODE'] = 'missing-key'
+        result = self.run_signer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('no matching private key', result.stderr)
+        self.assertNotIn('codesign', (self.root / 'calls').read_text())
+
+    def test_untrusted_identity_is_reported_separately(self):
+        self.env['MOCK_IDENTITY_MODE'] = 'untrusted'
+        result = self.run_signer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('signing identity is not valid', result.stderr)
+        self.assertNotIn('codesign', (self.root / 'calls').read_text())
+
+    def test_key_access_error_reports_stage_without_secret(self):
+        self.env['MOCK_FAIL_KEY_ACCESS'] = '1'
+        result = self.run_signer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Configuring private key access for codesign', result.stdout)
+        self.assertNotIn('==> Signing application', result.stdout)
+
+    def test_bundled_intermediate_matches_apple_public_certificate(self):
+        pem = (ROOT / 'certificates/developer-id-g2.pem').read_text()
+        der = ssl.PEM_cert_to_DER_cert(pem)
+        self.assertEqual(hashlib.sha256(der).hexdigest(),
+                         'f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a')
 
     def test_wrong_team_stops_before_notarization(self):
         self.env['MOCK_TEAM'] = 'WRONGTEAM1'
