@@ -1,0 +1,42 @@
+name: Sync signed macOS releases
+
+on:
+  schedule:
+    # Every 30 minutes, away from the busy start of the hour (UTC).
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '留空同步所有尚未发布的版本，或指定版本，例如 1.0.0'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-signed-macos-releases
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'cfngc4594/naiwa-pointer' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check out trusted synchronization code and source history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pull public signed assets and publish using this repository's token
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYNC_VERSION: ${{ inputs.version }}
+        run: |
+          python3 scripts/sync_signed_release.py \
+            --source-dir "$GITHUB_WORKSPACE" --version "$SYNC_VERSION"

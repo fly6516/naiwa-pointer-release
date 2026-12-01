@@ -1,0 +1,3 @@
+# Used only by the credential-free upstream icon generation step.
+Pillow==12.0.0 \
+    --hash=sha256:71db6b4c1653045dacc1585c1b0d184004f0d7e694c7b34ac165ca70c0838082

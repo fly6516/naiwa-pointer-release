@@ -1,0 +1,56 @@
+name: Quick release latest main
+run-name: Release latest upstream main (automatic SHA and version)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quick-release-latest-main
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve latest main and check version before building
+    if: github.ref == 'refs/heads/main' && github.repository == 'fly6516/naiwa-pointer-release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      source_sha: ${{ steps.resolve.outputs.source_sha }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Check out trusted release tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read latest upstream main without running upstream code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: cfngc4594/naiwa-pointer
+          ref: main
+          path: work/source
+          persist-credentials: false
+      - name: Resolve exact SHA and source version; reject existing version
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/resolve_latest.py \
+            --source-dir "$GITHUB_WORKSPACE/work/source" \
+            --release-repository "$GITHUB_REPOSITORY"
+
+  release:
+    name: Build, approve, sign and publish resolved version
+    needs: resolve
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      source_sha: ${{ needs.resolve.outputs.source_sha }}
+      version: ${{ needs.resolve.outputs.version }}
+      sign_and_publish: true
+    # The called workflow attaches macos-signing to its signing job.
+    # Credentials remain protected by that environment's approval rules.
+    secrets: inherit

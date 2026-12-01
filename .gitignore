@@ -60,3 +60,27 @@ fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
+
+# Local IDE files, credentials and release artifacts
+.idea/
+*.iml
+.DS_Store
+.env
+.env.*
+!.env.example
+*.p12
+*.pfx
+*.p8
+*.key
+*.keychain
+*.keychain-db
+*.mobileprovision
+*.provisionprofile
+build/
+dist/
+work/
+.venv/
+__pycache__/
+*.py[cod]
+*.dmg
+*.zip
